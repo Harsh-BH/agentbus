@@ -29,6 +29,10 @@ func TestUnreadUsageKeepsTheReply(t *testing.T) {
 		{`{"prompt_tokens":7100,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":"7001"},"cost":0.25}`,
 			"usage.prompt_tokens_details.cached_tokens",
 			&event.Usage{OutputTokens: 20, ContextTokens: &prompt, ServiceTier: "default", CostUSD: &charge, CostPartial: true}},
+		// Cache writes come out of the input count too (OpenRouter).
+		{`{"prompt_tokens":7100,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":100,"cache_write_tokens":"7001"},"cost":0.25}`,
+			"usage.prompt_tokens_details.cache_write_tokens",
+			&event.Usage{OutputTokens: 20, CacheReadTokens: 100, ContextTokens: &prompt, ServiceTier: "default", CostUSD: &charge, CostPartial: true}},
 		{`{"prompt_tokens":"7001","completion_tokens":20,"prompt_tokens_details":{"cached_tokens":100},"cost":0.25}`,
 			"usage.prompt_tokens",
 			&event.Usage{OutputTokens: 20, CacheReadTokens: 100, ServiceTier: "default", CostUSD: &charge, CostPartial: true}},
