@@ -386,18 +386,15 @@ type usage struct {
 	// unknown holds the field names this adapter does not know, for
 	// schema.unexpected.
 	unknown []event.Unexpected
+	unread  adapter.Unread
 }
 
-// UnmarshalJSON reads usage and notes any field name the known lists do not
-// hold, at the top and in the two details objects.
+// UnmarshalJSON reads usage (adapter.ReadUsage) and notes any field name the
+// known lists do not hold, at the top and in the two details objects.
 func (u *usage) UnmarshalJSON(b []byte) error {
-	type plain usage
-	var p plain
-	if err := json.Unmarshal(b, &p); err != nil {
-		return err
-	}
-	*u = usage(p)
-	u.unknown = adapter.UnknownFields(b, "usage", knownUsage, nil)
+	*u = usage{}
+	u.unread = adapter.ReadUsage(b, u)
+	u.unknown = adapter.UnknownFields(b, "usage", knownUsage, u.unread.Reports("usage"))
 	var raw struct {
 		In  json.RawMessage `json:"input_tokens_details"`
 		Out json.RawMessage `json:"output_tokens_details"`
@@ -654,6 +651,11 @@ func fromResponse(r response, problem string) []event.Event {
 			ServerToolUse:       hostedCalls(r.Output),
 		}
 		resp.Usage.CostUSD, resp.Usage.CostPartial = u.Charge()
+		resp.Usage = u.unread.Mark(resp.Usage, adapter.Counts{
+			Prompt: u.InputTokens, PromptAt: "input_tokens",
+			CachedAt: []string{"input_tokens_details.cached_tokens", "input_tokens_details.cache_write_tokens"},
+			OutputAt: []string{"output_tokens"},
+		})
 	}
 	evs := []event.Event{resp}
 	if problem != "" {

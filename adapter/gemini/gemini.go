@@ -536,6 +536,14 @@ type usage struct {
 	CandidatesTokenCount    int `json:"candidatesTokenCount"`
 	ThoughtsTokenCount      int `json:"thoughtsTokenCount"`
 	CachedContentTokenCount int `json:"cachedContentTokenCount"`
+	unread                  adapter.Unread
+}
+
+// UnmarshalJSON reads usage (adapter.ReadUsage).
+func (u *usage) UnmarshalJSON(b []byte) error {
+	*u = usage{}
+	u.unread = adapter.ReadUsage(b, u)
+	return nil
 }
 
 type chunk struct {
@@ -674,6 +682,11 @@ func (Adapter) ResponseEvents(status int, contentType string, b []byte) ([]event
 		problem = "the reply ended without a finish reason"
 	}
 	var u adapter.Unknowns
+	if r.usage != nil {
+		for _, x := range r.usage.unread.Reports("response.usageMetadata") {
+			u.Admit(x)
+		}
+	}
 	if r.finish != "" && !knownFinish.Has(r.finish) {
 		u.Value("response.candidates[].finishReason", strings.ToLower(r.finish))
 	}
@@ -698,6 +711,11 @@ func fromReply(r reply, status int, problem string) []event.Event {
 			OutputTokens:    u.CandidatesTokenCount + u.ThoughtsTokenCount,
 			CacheReadTokens: u.CachedContentTokenCount,
 		}
+		resp.Usage = u.unread.Mark(resp.Usage, adapter.Counts{
+			Prompt: u.PromptTokenCount, PromptAt: "promptTokenCount",
+			CachedAt: []string{"cachedContentTokenCount"},
+			OutputAt: []string{"candidatesTokenCount", "thoughtsTokenCount"},
+		})
 	}
 	evs := []event.Event{resp}
 	if problem != "" {
