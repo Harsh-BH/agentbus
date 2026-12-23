@@ -2488,6 +2488,8 @@ func (s *service) stop() { s.once.Do(s.shutdown) }
 func (s *service) shutdown() {
 	s.log.Printf("service.stopping")
 	s.openSock.close()
+	// A read waiting for a turn to end answers now, with the turn as it is.
+	s.api.EndTurnWaits()
 	// up stops watching its built-in runner, which keeps running: its turns
 	// go on and reach control when up is back (builtin.go). One in this
 	// process (a test) stops first, while the API still serves it.

@@ -324,8 +324,11 @@ func (a *API) neverStarted(tq store.TurnQuery, list store.TurnList) ([]queue.Job
 
 // GET /api/v0/turns/<id>: one turn, in any state. session picks one
 // session's turn: the same turn id can be in two. Without it the newest is
-// answered.
+// answered. wait holds the read until the turn ends (turnwait.go).
 func (a *API) getTurn(w http.ResponseWriter, r *http.Request, id string) {
+	if !a.waitForTurn(w, r, id) {
+		return
+	}
 	t, found, err := a.oneTurn(w, r, id)
 	if err != nil || !found {
 		return

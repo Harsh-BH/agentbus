@@ -219,6 +219,8 @@ type API struct {
 	keyUse keyUses
 	// keyReqs are each key's requests in flight, ended by its revoke.
 	keyReqs keyRequests
+	// turnWaits are the reads waiting for a turn to end (turnwait.go).
+	turnWaits turnWaits
 
 	// deciding holds the ids of approvals an answer is in flight for, so two
 	// at once (two tabs, a retry) do not both move the settings or start two
