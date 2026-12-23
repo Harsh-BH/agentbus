@@ -58,7 +58,7 @@ func (c *storeControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			e.Seq = 0
 			if _, err := c.st.AppendOnce(e); err != nil {
-				w.WriteHeader(http.StatusInternalServerError)
+				controlFails(w, http.StatusInternalServerError)
 				return
 			}
 		}
@@ -71,7 +71,7 @@ func (c *storeControl) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		l, err := c.st.Lacks(b.Session, b.Turn, store.TurnHolding{Events: b.Events, Calls: b.Calls, Replies: b.Replies})
 		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
+			controlFails(w, http.StatusInternalServerError)
 			return
 		}
 		json.NewEncoder(w).Encode(l)

@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -183,7 +184,14 @@ func newRecordRefuser(t *testing.T, control string) *recordRefuser {
 		if c.on.Load() && r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/record") {
 			b, _ := io.ReadAll(r.Body)
 			if strings.Contains(string(b), `"run.ended"`) {
-				http.Error(w, "the record could not be stored", http.StatusInternalServerError)
+				// As control answers (jobs.fail, jobs.ReplyHeader): a 500
+				// with control's mark is control's failure, which the runner
+				// gives up on; any other 5xx is a proxy's, waited out
+				// (runner/await.go).
+				w.Header().Set(jobs.ReplyHeader, jobs.ReplyControl)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = io.WriteString(w, `{"error":"the record could not be stored"}`)
 				return
 			}
 			r.Body = io.NopCloser(strings.NewReader(string(b)))

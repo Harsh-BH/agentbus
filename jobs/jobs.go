@@ -487,10 +487,21 @@ func (s *Server) CloseSession(session string) (queue.Workspace, error) {
 	return ws, err
 }
 
+// ReplyHeader, set to ReplyControl on every reply of the runner protocol, says
+// control itself sent it: a runner tells control's own failure (a 5xx it
+// gives up on after a few) from a proxy's answer while control restarts (a
+// 5xx it waits out; runner/await.go). It carries no sign-in, and a runner
+// reads only whether it is there.
+const (
+	ReplyHeader  = "X-Agentbus-Reply"
+	ReplyControl = "control"
+)
+
 // ServeHTTP serves the runner protocol. The API in front of
 // it (package api) has already checked the Host, answered CORS and bounded
 // the body; this checks the tokens.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set(ReplyHeader, ReplyControl)
 	limit := int64(MaxBody)
 	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, BlobPath) {
 		limit = blobs.MaxBlob

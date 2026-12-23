@@ -214,30 +214,43 @@ func hasExchange(data []byte) bool {
 // answers while the attempt is control's (untilAnswered). It says whether
 // control took it, whether control answered at all: a refusal is an
 // answer (control decided), no answer is not; and whether its last answer
-// was a 5xx.
+// was control's own 5xx (await.go), the one answer that may give a record
+// up.
 //
-// A 5xx answer is tried recordTries times, then counted as an answer: the
+// Such an answer is tried recordTries times, then counted as an answer: the
 // record is given up, the finish goes, and control closes the run whose end
 // it did not get (jobs.closeOpenRuns). That is Buildkite's rule for a job's
 // log chunks (agent/run_job.go: failed chunks are counted, the finish is not
-// held for them). Only no answer at all (control away, as in a restart) is
-// waited out like the finish.
-// recordTries is how many 5xx answers a final record batch takes before it
-// is given up (send).
+// held for them). Only no answer at all (control away, as in a restart, or a
+// proxy's 502 for it) is waited out like the finish.
+// recordTries is how many such answers in a row a call takes before it is
+// given up: a final record batch (send), a wait for control (awaitControl).
 const recordTries = 3
 
 func (at *attempt) send(ctx context.Context, op string, body, out any, final bool) (took, answered, fived bool) {
 	fives := 0
 	try := func() bool {
-		status, err := at.post(ctx, op, body, out, nil)
-		took = err == nil && status == http.StatusOK
-		answered = err == nil && status < 500
-		fived = err == nil && status >= 500
+		var e controlError
+		status, err := at.post(ctx, op, body, out, &e)
+		// The runner's one rule (await.go), with one more for a record:
+		// only control's own answer may give it up. Control's own 5xx
+		// (unusable with no error from the call) counts towards
+		// recordTries. A reply that cannot be read is unusable to a turn's
+		// wait, but it may be a proxy's or one cut on the way, never
+		// control's word, so it counts nothing here and the batch is sent
+		// again, as no answer from control (a proxy's 502 too) is.
+		v := verdictOf(status, err, &e)
+		took = v == heard && status == http.StatusOK
+		answered = v == heard
+		fived = v == unusable && err == nil
 		if fived {
 			if fives++; fives >= recordTries {
 				answered = true
 			}
 		}
+		at.mu.Lock()
+		at.heard = v
+		at.mu.Unlock()
 		return answered
 	}
 	if final {
