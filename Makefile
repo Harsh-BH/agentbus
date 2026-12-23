@@ -1,4 +1,4 @@
-.PHONY: test gate gate-fast gate-rest gate-group gate-groups
+.PHONY: test gate gate-fast gate-rest gate-group gate-groups launch-check
 
 # Unit tests: seconds. Tests that start child processes or wait on real time
 # carry the integration build tag and run in the gate.
@@ -103,3 +103,16 @@ gate-group:
 gate-groups:
 	@failed=; for g in $$(seq 1 $(TEST_GROUPS)); do $(MAKE) --no-print-directory gate-group G=$$g || failed="$$failed $$g"; done; \
 		if [ -n "$$failed" ]; then echo "make gate-groups: group(s)$$failed failed"; exit 1; fi
+
+# The launch check (tools/launch-check.sh) on this checkout: a release folder
+# packed from it, installed with its own install.sh, then a first session, a
+# review and an apply through the public API, with a fake claude. CI runs it in
+# its wall job, so a changed route or flag fails the change that made it. The
+# wall's tools must be on PATH (tools/ci-srt.sh installs srt), or this
+# platform's tools bundle in build/tools (tools/pack-tools.sh). Not from an
+# agent's Copy or Sandbox turn: its wall cannot start inside another.
+LAUNCH_CHECK_VERSION := 0.0.0-checkout
+launch-check:
+	sh tools/pack-checkout.sh build/launch-check $(LAUNCH_CHECK_VERSION)
+	AGENTBUS_INSTALL_SH="$(CURDIR)/install.sh" AGENTBUS_RELEASE_URL="file://$(CURDIR)/build/launch-check" \
+		AGENTBUS_VERSION=$(LAUNCH_CHECK_VERSION) sh tools/launch-check.sh

@@ -88,8 +88,8 @@ jobs:
   # apparmor job below, each package's test binary runs from a path only
   # root can change, with the profile install.sh writes for agentbus. The
   # profile names one path, so the two binaries take turns at it. Its own
-  # job, in parallel with the others: about 2 minutes, shorter than the
-  # rest and the groups, so CI takes no longer.
+  # job, in parallel with the others. The tests take about 2 minutes, so the
+  # launch check runs here too, where the wall's tools and the profile are.
   ubuntu-wall:
     name: CI (ubuntu-24.04) wall
     runs-on: ubuntu-24.04
@@ -148,6 +148,19 @@ jobs:
         run: |
           sudo install -o root -g root -m 755 "$RUNNER_TEMP/run.test" /agentbus-ci/walled.test
           cd run && /agentbus-ci/walled.test -test.v -test.count=1 -test.timeout=20m
+
+      # tools/launch-check.sh on this checkout's own build: install.sh, up, a
+      # session, a copy, a review and an apply through the public API, with a
+      # fake claude. It installs in a scratch folder, whose path can have no
+      # profile, so a shell only root can change gets the profile, and what
+      # it starts keeps it (packaging/apparmor/agentbus).
+      - name: The launch check, on this checkout
+        if: ${{ !cancelled() }}
+        run: |
+          sudo install -d -o root -g root -m 755 /agentbus-ci
+          sudo install -o root -g root -m 755 /bin/sh /agentbus-ci/sh
+          sudo sh install.sh apparmor /agentbus-ci/sh
+          /agentbus-ci/sh -c 'make launch-check'
 
   test:
     name: CI (ubuntu-latest)

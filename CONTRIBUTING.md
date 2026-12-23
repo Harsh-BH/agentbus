@@ -83,8 +83,17 @@ step checks what AgentBus tells the agent, and `--real` checks what Claude Code 
 
 A run that ends early stops the turn it was waiting on before it stops `agentbus up`.
 
-To check a local build with install.sh, put a release tarball and its `checksums.txt` in a folder
-and point install.sh at it:
+CI runs the check on every change, in its wall job. To run the same thing on your checkout, with
+srt on your PATH or this platform's tools bundle built (`tools/pack-tools.sh darwin_arm64`, say):
+
+```sh
+make launch-check
+```
+
+A change to a route, a flag or a reply that the check uses changes `tools/launch-check.sh` too.
+
+To check another local build with install.sh, put a release tarball and its `checksums.txt` in a
+folder and point install.sh at it:
 
 ```sh
 AGENTBUS_INSTALL_SH=$PWD/install.sh AGENTBUS_RELEASE_URL=file:///tmp/dist \

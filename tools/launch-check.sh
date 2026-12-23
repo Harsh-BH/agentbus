@@ -297,11 +297,12 @@ case "$prompt" in
     [ -n "$t" ] || { echo "no turn in the review prompt" >&2; exit 1; }
     # claude's --mcp-config holds the config, its header naming
     # ${AGENTBUS_TOKEN}, which Claude Code fills from its environment: the
-    # turn's key, the one AgentBus variable every agent's CLI gets. The
-    # process sweep's tag (AGENTBUS_TURN, AGENTBUS_WORKSPACE, AGENTBUS_WITHIN, proctag/) is in
+    # turn's key. Every agent's CLI gets it and AGENTBUS_URL, control's
+    # address (since 0.7.2), and no other AgentBus variable. The process
+    # sweep's tag (AGENTBUS_TURN, AGENTBUS_WORKSPACE, AGENTBUS_WITHIN, proctag/) is in
     # every process a turn starts, by design, so it is not counted.
     [ -n "$mcp" ] || { echo "no tool server in --mcp-config" >&2; exit 1; }
-    env | grep '^AGENTBUS_' | grep -v '^AGENTBUS_\(TOKEN\|TURN\|WORKSPACE\|WITHIN\)=' | grep -q . && { echo "an AGENTBUS_ variable besides the key and the process tag reached the turn" >&2; exit 1; }
+    env | grep '^AGENTBUS_' | grep -v '^AGENTBUS_\(TOKEN\|URL\|TURN\|WORKSPACE\|WITHIN\)=' | grep -q . && { echo "an AGENTBUS_ variable besides the key, the address and the process tag reached the turn" >&2; exit 1; }
     url=$(printf '%s' "$mcp" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
     h=$(printf '%s' "$mcp" | sed -n 's/.*"Authorization":"\(Bearer [^"]*\)".*/Authorization: \1/p' | sed "s/\${AGENTBUS_TOKEN}/${AGENTBUS_TOKEN:-}/")
     [ -n "$url" ] && [ -n "$h" ] || { echo "no tool server address or key in --mcp-config" >&2; exit 1; }
