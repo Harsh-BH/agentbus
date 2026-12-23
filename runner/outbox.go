@@ -185,7 +185,32 @@ func (r *Runner) endOutbox(ctx context.Context, at *attempt) {
 	if !on {
 		return
 	}
-	r.drainOne(ctx, at, session, false)
+	l := r.entryLock(at.a.ID)
+	l.Lock()
+	defer l.Unlock()
+	r.drainOne(ctx, at, session, true, false)
+}
+
+// entryLock is the lock of the outbox entry of attemptID: whoever works the
+// entry (the drain, a turn's flush, the attempt's own end) holds it for the
+// whole pass, reading the entry from disk under it, so the entry has one
+// owner at a time, and none drops it while another writes it back (Fable
+// 2026-12-23: the flush and the drain each worked it with an attempt, a
+// cursor and a count of their own). One lock per attempt this runner has
+// seen in the outbox, for its life: a lock removed while another waits on
+// it would let two in.
+func (r *Runner) entryLock(attemptID string) *sync.Mutex {
+	r.entriesMu.Lock()
+	defer r.entriesMu.Unlock()
+	if r.entryLocks == nil {
+		r.entryLocks = map[string]*sync.Mutex{}
+	}
+	l := r.entryLocks[attemptID]
+	if l == nil {
+		l = &sync.Mutex{}
+		r.entryLocks[attemptID] = l
+	}
+	return l
 }
 
 // historyDone tells the runner's History that the attempt's turn ended
@@ -202,18 +227,36 @@ func (r *Runner) historyDone(at *attempt) {
 // 5xx recordTries passes in a row, or, when aged is set, it is older than
 // OutboxMaxAge. Anything else, control away or the runner's own store
 // unreadable, keeps it for the next pass.
-func (r *Runner) drainOne(ctx context.Context, at *attempt, session string, aged bool) (took bool) {
+//
+// v is the pass as a wait for control reads it (await.go, flushSession):
+// heard when control took the record or refused it, else its last batch's
+// verdict; the runner's own store unreadable is unusable.
+//
+// own says the pass is the outbox's own: its drain, at its own pace
+// (drainOutbox), or the attempt's end (endOutbox). Only such a pass counts
+// a 5xx towards giving the record up, or gives it up for its age. A pass on
+// behalf of another turn's wait for control (flushSession) never decides
+// that this record is given up, and leaves its count as it was (review
+// 2026-12-23: a flush's three tries, a few seconds of control's own 500s
+// just after a restart, gave up an earlier turn's record control never got).
+func (r *Runner) drainOne(ctx context.Context, at *attempt, session string, own, aged bool) (took bool, v verdict) {
 	// Settled first: what was recorded before is then all in the store, and
 	// the forward below sends it. A runner before this one that stopped
 	// took its gateways' calls with it, so its turns read as settled here.
 	settled := r.cfg.Settled == nil || r.cfg.Settled(session, at.job.Turn)
 	at.mu.Lock()
-	at.refused, at.fived = false, false
+	at.refused, at.fived, at.heard = false, false, unusable
 	at.mu.Unlock()
 	took, _ = at.forward(ctx, session, false)
 	at.mu.Lock()
 	refused, fived := at.refused, at.fived
-	if fived {
+	switch {
+	case took || refused:
+		v = heard
+	default:
+		v = at.heard // unusable when no batch was sent: the store failed
+	}
+	if fived && own {
 		at.fives++
 	}
 	fives := at.fives
@@ -227,6 +270,8 @@ func (r *Runner) drainOne(ctx context.Context, at *attempt, session string, aged
 		// Control holds the turn: this store's copy of it goes, once
 		// control says it lacks nothing of it.
 		r.removeHeld(ctx, session, at.job.Turn)
+	case !own:
+		// Another turn's wait: the drain decides the rest at its pace.
 	case fives >= recordTries:
 		r.cfg.Logf("job %s: control failed the turn's record %d times; it leaves the outbox, and its events stay in this runner's store", at.job.ID, fives)
 		r.dropOutbox(at.a.ID)
@@ -242,7 +287,7 @@ func (r *Runner) drainOne(ctx context.Context, at *attempt, session string, aged
 		r.saveOutbox(at, session, at.sent.after)
 		at.fwdMu.Unlock()
 	}
-	return took
+	return took, v
 }
 
 func (r *Runner) dropOutbox(attemptID string) {
@@ -314,11 +359,16 @@ func (r *Runner) drainOutbox(ctx context.Context) {
 		if _, err := os.Stat(r.keptPath(id)); r.cfg.Finishes != "" && err == nil {
 			continue
 		}
-		e, ok := r.readEntry(d)
-		if !ok {
+		// An entry a turn's flush works now is the flush's: the drain
+		// comes back to it on its next pass.
+		l := r.entryLock(id)
+		if !l.TryLock() {
 			continue
 		}
-		r.drainOne(ctx, r.entryAttempt(e), e.Session, time.Since(e.Opened) > OutboxMaxAge)
+		if e, ok := r.readEntry(d); ok {
+			r.drainOne(ctx, r.entryAttempt(e), e.Session, true, time.Since(e.Opened) > OutboxMaxAge)
+		}
+		l.Unlock()
 	}
 	r.reclaim()
 }
@@ -361,10 +411,15 @@ func (r *Runner) entryAttempt(e outboxEntry) *attempt {
 
 // flushSession sends control what it lacks of session's earlier turns, before
 // a turn of the session reads them from control (history.go): every outbox
-// entry of the session but the attempt's own, self. It says whether control
+// entry of the session but the attempt's own, self's. It says whether control
 // took all of them; a turn that reads its history from control does not
-// start when it did not (FlushFailed).
-func (r *Runner) flushSession(ctx context.Context, session, self string) bool {
+// start when it did not (FlushFailed). Each entry waits for control by the
+// runner's one rule (awaitControl), as self's history reads do: a turn set
+// up while control restarts starts once control is back, and one stopped
+// meanwhile ends as its stop asks (the caller's setupStopped). Its passes
+// are not the outbox's own (drainOne): however its wait ends, an entry
+// control did not take stays for the drain, with the count it had.
+func (r *Runner) flushSession(ctx context.Context, session string, self *attempt) bool {
 	if r.cfg.Outbox == "" || session == "" {
 		return true
 	}
@@ -376,7 +431,7 @@ func (r *Runner) flushSession(ctx context.Context, session, self string) bool {
 	all := true
 	for _, d := range entries {
 		id, ok := strings.CutSuffix(d.Name(), ".json")
-		if !ok || id == self {
+		if !ok || id == self.a.ID {
 			continue
 		}
 		e, ok := r.readEntry(d)
@@ -385,12 +440,40 @@ func (r *Runner) flushSession(ctx context.Context, session, self string) bool {
 			// nothing a turn could be read from.
 			continue
 		}
-		at := r.liveAttempt(id)
-		if at == nil {
-			at = r.entryAttempt(e)
-		}
-		if !r.drainOne(ctx, at, e.Session, false) {
+		took, said := false, false
+		end := self.awaitControl(ctx, func(call context.Context) verdict {
+			// Each try owns the entry for its pass, and reads it afresh: the
+			// drain may have sent some of it, or taken it out, meanwhile.
+			l := r.entryLock(id)
+			l.Lock()
+			defer l.Unlock()
+			at := r.liveAttempt(id)
+			if at == nil {
+				if _, err := os.Stat(r.outboxPath(id)); errors.Is(err, fs.ErrNotExist) {
+					// Gone: control holds it, or the drain gave it up on
+					// control's own answer. Nothing more of it to send.
+					took = true
+					return heard
+				}
+				e, ok := r.readEntry(d)
+				if !ok {
+					return unusable
+				}
+				at = r.entryAttempt(e)
+			}
+			var v verdict
+			took, v = r.drainOne(call, at, e.Session, false, false)
+			if v == noAnswer && !said {
+				said = true
+				r.cfg.Logf("outbox.flush_waits job=%s session=%s", self.job.ID, session)
+			}
+			return v
+		})
+		if !took {
 			all = false
+		}
+		if end != awaitHeard && end != awaitUnusable {
+			return false // stopped: the caller ends the turn as the stop asks
 		}
 	}
 	return all

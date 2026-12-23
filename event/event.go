@@ -380,7 +380,7 @@ var Kinds = []KindInfo{
 	{SessionRegistered, "Older stores only: a launcher or a run registered the session, with agent and folder. Nothing writes it now.", []string{"session"}},
 	{RunStarted, "A run's child is starting: hold names it; agent and folder say what and where; turn is the turn it runs. Stored just before the child starts.", []string{"session", "hold"}},
 	{RunEnded, "A run's turn ended: its child exited, or could not start. hold, exit_code, resume_id, turn, state (finished, failed or stopped), error when it failed (the agent's own error line from its stderr, or plain words in its place for a failure its harness knows, else its exit code, or why it could not start), stopped when the person stopped the turn, lingered when its child ran on past its harness's end of the turn and was ended, error_tail (the last lines the agent wrote to stderr, when it exited with an error), unsettled when the gateway could not confirm all of the turn's calls were stored, and resources (the CPU time and peak memory of the agent's own processes, from its runner, once its agent exited). Also stored at start, with unsettled and state failed, for a child the previous service left running, and by control for a turn whose runner stopped answering.", []string{"session"}},
-	{SchemaUnexpected, "The vendor sent a shape the adapter does not know: unexpected, as names only. Show it as a quiet warning.", []string{"unexpected"}},
+	{SchemaUnexpected, "The vendor sent a shape the adapter does not know, or a usage field whose value it cannot read: unexpected, as names only. Show it as a quiet warning.", []string{"unexpected"}},
 	{ReplayFailed, "A model request of a replayed turn (a turn.started with replay_from) could not be given the earlier turn's history: error says why, such as the harness's request layout not being one the gateway knows. The gateway refused that request with 400 and did not send it to the vendor, so the turn fails rather than continue without its history. Show it as an error.", []string{"error"}},
 	{HistoryShortened, "Own replay shortened the history it put in front of the turn, to keep it within the history budget (the policy's context.history_budget, a share of the model's window, 0.4 by default). history holds the step: from (the earlier turn whose history it is), model, window_tokens, budget_tokens, before_tokens and after_tokens (rough counts, AgentBus's own, not the vendor's), results_shortened and inputs_shortened (long tool results and tool-call inputs made a stub that says where the full text is), turns_summarised (the oldest turns folded into AgentBus's summary), turns_left_out (the oldest logs left out of the summary for one line, so it stays bounded), newest_shortened (the newest earlier turn was shortened too: the budget wins over keeping it whole) and turns_whole (the newer turns left whole). On Claude, the signed thinking blocks of the messages after the first one the step changed are left out of the history, because Claude checks each against what came before it. Stored on the turn's first main request, once per step (again if the service restarted inside the turn). Each step is frozen: later turns carry the shortened history byte for byte, so the prompt cache keeps working. The record keeps every byte of every call; the turn's stored requests are what the model saw. Show it as a quiet line.", []string{"history"}},
 	{HistoryCompacted, "The gateway's verdict on one model call of a turn's main thread: its harness had compacted its context, so the request was not in the layout a fresh process sends (the turn's prompt where a fresh process puts it). It went on as the harness sent it (codex's under the session's thread id). Stored on each such call, with its exchange, in any turn, replayed or not. Own replay builds the next turn from the record, from the turn's last call before it, never from the harness's summary. In a replayed turn this event is what says a call was compacted; in a turn with no earlier history, whose stored requests are the agent's own, own replay applies the same layout test to the stored request, so a record from before 0.6.7 reads the same.", []string{"exchange"}},
@@ -452,8 +452,8 @@ var Kinds = []KindInfo{
 // or field name. Only identifiers, never content.
 type Unexpected struct {
 	Where string `json:"where" doc:"Where on the wire, such as response.content[].type."`
-	Value string `json:"value,omitempty" doc:"The unknown name, or (not a name)."`
-	Field string `json:"field,omitempty" doc:"The unknown field name, or (not a name)."`
+	Value string `json:"value,omitempty" doc:"The unknown name, or (not a name). (unreadable) when where names a known usage field whose value is not of the type it should be: its count is unknown, and the value itself is not kept."`
+	Field string `json:"field,omitempty" doc:"The unknown field name, or (not a name). With value (unreadable), the key in where whose value could not be read."`
 }
 
 // Outcome is how a turn ended, in the framework's words. The vendor's own word
@@ -479,9 +479,14 @@ type Usage struct {
 	// ContextTokens is the size of the prompt the call ended with: input plus
 	// cache reads and writes of the final pass. It differs from the sum of the
 	// token fields when one call spans several passes, as with server-side
-	// compaction, where the counts above are summed for billing. Nil means the
+	// compaction, where the counts above are summed for billing, or when the
+	// cached part of a prompt could not be read, which leaves InputTokens
+	// unknown and the whole prompt known (adapter.Unread.Mark). Nil means the
 	// counts above are the prompt. Zero means the call ended with no prompt.
-	ContextTokens *int `json:"context_tokens,omitempty" doc:"The size of the prompt the call ended with (input plus cache reads and writes of the final pass), when it differs from the summed token counts, as with server-side compaction. Zero means the call ended with no prompt. Absent when the token counts are the prompt."`
+	// When a count of the prompt itself could not be read (CostPartial, and
+	// schema.unexpected names it), the prompt's size is unknown, and this, or
+	// the counts above when it is nil, is a lower bound of it.
+	ContextTokens *int `json:"context_tokens,omitempty" doc:"The size of the prompt the call ended with (input plus cache reads and writes of the final pass), when it differs from the summed token counts, as with server-side compaction. Also set when the cached part of the prompt could not be read: input_tokens is then 0 and unknown, and this is the whole prompt. Zero means the call ended with no prompt. Absent when the token counts are the prompt. When one of the prompt's counts could not be read (cost_partial is true and schema.unexpected names it), this, or the token counts when it is absent, is a lower bound of the prompt."`
 	// CacheWrite5mTokens and CacheWrite1hTokens split CacheWriteTokens by
 	// cache lifetime, when the vendor said which. Each lifetime has its own
 	// price. When they do not add up to CacheWriteTokens, the rest has an
@@ -506,8 +511,9 @@ type Usage struct {
 	// as "web_search_call"). Some are charged per use.
 	ServerToolUse map[string]int `json:"server_tool_use,omitempty" doc:"Counts of tools the vendor ran itself, by the vendor's own name."`
 	// OutputIncomplete means the reply ended before the vendor sent its final
-	// output count, so OutputTokens is a lower bound, not the real number.
-	OutputIncomplete bool `json:"output_incomplete,omitempty" doc:"The reply ended before the final count: output_tokens is a lower bound."`
+	// output count, or that count could not be read, so OutputTokens is a
+	// lower bound, not the real number.
+	OutputIncomplete bool `json:"output_incomplete,omitempty" doc:"The reply ended before the final count, or the count could not be read: output_tokens is a lower bound."`
 	// CostUSD is what the vendor says it charged for the call, in US
 	// dollars: OpenRouter's usage.cost. Nil when it said nothing.
 	CostUSD *float64 `json:"cost_usd,omitempty" doc:"What the vendor says it charged for the call, in US dollars, such as OpenRouter's usage.cost. Absent when it said nothing; then the cost comes from the price table."`
@@ -515,8 +521,10 @@ type Usage struct {
 	// an OpenRouter call on the person's own provider key (BYOK) whose reply
 	// gave OpenRouter's fee but not the provider's charge, or a reply whose
 	// usage carries a pass this adapter does not know how to count (such as
-	// an unknown compaction iteration type).
-	CostPartial bool `json:"cost_partial,omitempty" doc:"The usage or cost_usd leaves out part of the charge, such as the provider's charge on an OpenRouter call with your own key (BYOK) that OpenRouter did not report, or a usage pass the adapter could not count. The call's cost is then incomplete."`
+	// an unknown compaction iteration type), or a usage field whose value could
+	// not be read: that count is 0 here and unknown, and schema.unexpected
+	// names the field.
+	CostPartial bool `json:"cost_partial,omitempty" doc:"The usage or cost_usd leaves out part of the charge, such as the provider's charge on an OpenRouter call with your own key (BYOK) that OpenRouter did not report, a usage pass the adapter could not count, or a usage field whose value could not be read (that count is unknown, and schema.unexpected names the field). The call's cost is then incomplete."`
 }
 
 // WorkspaceFolderEntry is one folder of a workspace with several, on its

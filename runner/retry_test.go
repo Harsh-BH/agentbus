@@ -6,15 +6,16 @@ import (
 )
 
 // The wait doubles up to MaxRetry, a failure inside a wait does not make it
-// longer, and an answer ends it.
+// longer, and an answer ends it. It grows, and so is logged, only on its way
+// to MaxRetry: a long outage logs one line per step, not one per wait.
 func TestRetry(t *testing.T) {
 	var b retry
 	now := time.Unix(0, 0)
 	var steps []time.Duration
-	for range 8 {
+	for i := range 8 {
 		wait, grew := b.failed(now)
-		if !grew {
-			t.Fatalf("a failure after the wait did not grow it: %v", wait)
+		if grew != (i < 4) {
+			t.Fatalf("failure %d after the wait: %v, grew %v", i+1, wait, grew)
 		}
 		if w, grew := b.failed(now.Add(wait / 2)); grew || w != wait-wait/2 {
 			t.Fatalf("a failure inside the wait: %v %v", w, grew)
@@ -22,7 +23,7 @@ func TestRetry(t *testing.T) {
 		steps = append(steps, wait)
 		now = now.Add(wait)
 	}
-	want := []time.Duration{1, 2, 4, 8, 16, 30, 30, 30}
+	want := []time.Duration{1, 2, 4, 5, 5, 5, 5, 5}
 	for i, w := range want {
 		if steps[i] != w*time.Second {
 			t.Fatalf("steps %v", steps)

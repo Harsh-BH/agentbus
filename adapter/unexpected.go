@@ -29,10 +29,10 @@ var name = regexp.MustCompile(`^[a-z][a-z0-9_.]{0,47}$`)
 // notAName replaces a value that is not shaped like a name.
 const notAName = "(not a name)"
 
-// clean keeps a name, and its own two markers, so cleaning twice (the adapter
+// clean keeps a name, and its own three markers, so cleaning twice (the adapter
 // and then the gateway) gives the same result.
 func clean(s string) string {
-	if name.MatchString(s) || s == notAName || s == missing {
+	if name.MatchString(s) || s == notAName || s == missing || s == unreadable {
 		return s
 	}
 	return notAName

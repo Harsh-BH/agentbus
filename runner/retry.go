@@ -7,13 +7,19 @@ import (
 	"time"
 )
 
-// MaxRetry bounds the wait between takes while control does not answer.
-const MaxRetry = 30 * time.Second
+// MaxRetry bounds the wait between takes while control does not answer: the
+// bound of a turn's end (FinishRetry), since a control that stopped is most
+// often a restart, and a turn queued meanwhile waits on the next take. Before
+// 0.7.2 it was 30 s, so a runner whose takes failed through a restart took
+// its next job up to 30 s after control was back (seen 2026-12-23: a turn
+// started about a minute after control stopped).
+const MaxRetry = FinishRetry
 
 // retry is the wait every take loop of a runner shares while control does
 // not answer: it doubles from a second up to MaxRetry, and is back to none
 // at the first answer. Loops that fail while a wait is on wait it out
-// without making it longer, so one line is logged per step.
+// without making it longer, so one line is logged per step, and none once the
+// wait is at MaxRetry.
 type retry struct {
 	mu    sync.Mutex
 	delay time.Duration
@@ -32,9 +38,10 @@ func (b *retry) failed(now time.Time) (wait time.Duration, grew bool) {
 	if now.Before(b.until) {
 		return b.until.Sub(now), false
 	}
+	was := b.delay
 	b.delay = min(max(2*b.delay, time.Second), MaxRetry)
 	b.until = now.Add(b.delay)
-	return b.delay, true
+	return b.delay, b.delay > was
 }
 
 // answered resets the wait, and says whether one was on.

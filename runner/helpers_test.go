@@ -1,11 +1,14 @@
 package runner
 
 import (
+	"encoding/json"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 
+	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/workspace"
 )
 
@@ -34,4 +37,14 @@ func byPath(c workspace.Changes) map[string]workspace.Change {
 		m[f.Path] = f
 	}
 	return m
+}
+
+// controlFails answers as control does when it fails (jobs.fail): status,
+// with its error body and its mark (jobs.ReplyHeader), which tells control's
+// own failure from a proxy's (await.go).
+func controlFails(w http.ResponseWriter, status int) {
+	w.Header().Set(jobs.ReplyHeader, jobs.ReplyControl)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(jobs.JobError{Error: "the queue could not be read or written"})
 }
