@@ -281,6 +281,57 @@ func TestPassGivesNothingOfTheAnswerBack(t *testing.T) {
 	}
 }
 
+// A type that is not of the list is left out of what the turn's client
+// receives. net/http guesses one from the body when a handler sets none, and
+// the service wrote the body, so this asks over a real server: a recorder
+// that was given its status first makes no guess.
+func TestPassLeavesOtherTypesOut(t *testing.T) {
+	var typ, body string
+	svc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", typ)
+		io.WriteString(w, body)
+	}))
+	defer svc.Close()
+	in := goodInput()
+	in.MCP = nil
+	in.HTTP.Endpoint = svc.URL
+	in.HTTP.Paths = []HTTPPath{{Name: "get_repo", Method: "GET", Match: "repos/*/*", Kind: KindRead}}
+	rec, err := Check(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Edge{Secrets: secrets(t)}
+	rec = bound(t, e, rec)
+	edge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := e.Pass(r.Context(), rec, "repos/o/r", "", r, nil, w); err != nil {
+			t.Errorf("%s: %v", typ, err)
+		}
+	}))
+	defer edge.Close()
+	for _, c := range []struct{ typ, body, want string }{
+		{"text/html", "<!DOCTYPE html><p>hi</p>", ""},
+		{"image/png", "\x89PNG\r\n\x1a\n", ""},
+		{"application/octet-stream", "%PDF-1.7", ""},
+		{"text/csv", "a,b\n1,2\n", ""},
+		{"application/json; charset=utf-8", `{"name":"r"}`, "application/json"},
+		{"text/plain", "<!DOCTYPE html><p>hi</p>", "text/plain"},
+	} {
+		typ, body = c.typ, c.body
+		resp, err := http.Get(edge.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || string(got) != c.body {
+			t.Errorf("%s: body %q, %v", c.typ, got, err)
+		}
+		if ct := resp.Header.Get("Content-Type"); ct != c.want {
+			t.Errorf("the service answered %s: the turn got Content-Type %q, want %q", c.typ, ct, c.want)
+		}
+	}
+}
+
 // GitClient is the git adapter's credential handle: the bound secret as
 // Basic with the git form's user, on the git endpoint's host only, no
 // redirect followed; with the secret set again, it sends nothing and says

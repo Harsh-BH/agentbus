@@ -162,8 +162,10 @@ func (e *Edge) Pass(ctx context.Context, rec Record, rest, query string, in *htt
 }
 
 // setGiven sets the only headers a turn's answer gets: the type, when it is
-// one of givenTypes, and AgentBus's own Cache-Control.
+// one of givenTypes, and AgentBus's own Cache-Control. Any other type is set
+// to nil: left unset, net/http guesses one from the body, such as text/html.
 func setGiven(w http.ResponseWriter, media string) {
+	w.Header()["Content-Type"] = nil
 	if media != "" {
 		w.Header().Set("Content-Type", media)
 	}
